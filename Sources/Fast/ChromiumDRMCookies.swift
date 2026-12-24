@@ -194,7 +194,7 @@ final class ChromiumDRMCookies: NSObject, WKHTTPCookieStoreObserver {
                 group.addTask { @MainActor in
                     do { try await bridge.synchronizeForSwitching() }
                     catch { DebugLog.note("engine-switch-quit", ["error": String(describing: error)]) }
-                    try? await bridge.saveNow()
+                    try? await bridge.saveNow(compact: true)
                     bridge.carry?.saveNow()
                 }
             }
@@ -793,7 +793,7 @@ final class ChromiumDRMCookies: NSObject, WKHTTPCookieStoreObserver {
         }
         NSLog("Cookie bridge: %d session cookies put back in a new helper in %.2f s, %d refused, %d forgotten",
               back.count - refused, Date().timeIntervalSince(began), refused, forget.count)
-        ledgerEdited()
+        if !forget.isEmpty || refused > 0 { ledgerEdited() }
     }
 
     private var ledgerFile: URL? {
@@ -814,16 +814,17 @@ final class ChromiumDRMCookies: NSObject, WKHTTPCookieStoreObserver {
         if Store.testing, !privateMode, !automaticSynchronization, store.identifier != Store.probeStore(1) {
             throw YabCoreError.remote("Switch fixture requires its isolated WebKit store")
         }
-        if let file = ledgerFile, FileManager.default.fileExists(atPath: file.path) {
-            let read = await Task.detached(priority: .userInitiated) { () -> ChromiumSwitchCookieLedger? in
-                try? JSONDecoder().decode(ChromiumSwitchCookieLedger.self, from: Data(contentsOf: file))
-            }.value
+        if let disk, FileManager.default.fileExists(atPath: disk.base.path) {
+            let read = await Task.detached(priority: .userInitiated) { disk.load() }.value
             if let read {
                 // This launch's helper never held the last one's session
                 // cookies: they go back from WebKit before anything is read.
                 book = ChromiumCookieBook(ledger: read)
                 lostSession = true
-            } else { Store.quarantine(file) }
+            } else {
+                Store.quarantine(disk.base)
+                try? FileManager.default.removeItem(at: disk.journal)
+            }
         }
         loaded = true
     }
@@ -976,7 +977,7 @@ final class ChromiumDRMCookies: NSObject, WKHTTPCookieStoreObserver {
             writer?.edited()
             imported.seconds = (Date().timeIntervalSince(began) * 100).rounded() / 100
             importSkip = []
-            try await saveNow()
+            try await saveNow(compact: true)
             if recovering { ChromiumCookieRecovery.finished(profile) }
             recoveringImport = false
             NSLog("Chromium cookies: imported %d of %d in %.2f s, refused %d, partitioned %d",
@@ -1031,11 +1032,11 @@ final class ChromiumDRMCookies: NSObject, WKHTTPCookieStoreObserver {
 
     // MARK: - the ledger on disk
 
+    private lazy var disk: ChromiumLedgerDisk? = ledgerFile.map { ChromiumLedgerDisk(base: $0) }
+
     /// One save at a time, each of the ledger as it is when it starts.
-    private lazy var writer: ChromiumLedgerWriter? = ledgerFile.map { file in
-        ChromiumLedgerWriter(ledger: { [weak self] in self?.book.ledger }) { ledger in
-            try await Task.detached(priority: .utility) { try ledger.save(to: file) }.value
-        }
+    private lazy var writer: ChromiumLedgerWriter? = disk.map { disk in
+        ChromiumLedgerWriter(disk: disk) { [weak self] in self?.book.ledger }
     }
 
     private func ledgerEdited() {
@@ -1054,9 +1055,9 @@ final class ChromiumDRMCookies: NSObject, WKHTTPCookieStoreObserver {
         }
     }
 
-    private func saveNow() async throws {
+    private func saveNow(compact: Bool = false) async throws {
         guard loaded else { return }
-        try await writer?.save()
+        try await writer?.save(compact: compact)
     }
 
     /// A loopback fixture's host as each jar holds it now, settling nothing:
