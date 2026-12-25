@@ -2375,7 +2375,8 @@ struct ContentView: View {
         if let question = Questions.shared.current, question.field != nil,
            SettingsCards.owns(event.window) == (question.place == .settings),
            event.window?.firstResponder is NSText { return false }
-        if let tab = browser.active, browser.askKey(event, on: tab) { return true }
+        // A peek's question is the one in front, before Escape closes the peek.
+        if let tab = browser.peeking ?? browser.active, browser.askKey(event, on: tab) { return true }
 
         // A capture being picked or looked at has Escape, Return, F and the
         // arrows while it is up (Capture.swift).
