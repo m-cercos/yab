@@ -688,6 +688,58 @@ struct ChromiumLedgerDiskTests {
         #expect(!reopened.hasActiveJournal)
     }
 
+    /// A journal that is there but can't be read is set aside, so the next
+    /// save doesn't write over its edits.
+    @Test func unreadableJournalIsSetAsideNotOverwritten() throws {
+        let dir = try folder()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let file = dir.appendingPathComponent("ledger.json")
+        let disk = ChromiumLedgerDisk(base: file)
+        var ledger = ChromiumSwitchCookieLedger(webKit: ["k1": "v1"], chromium: ["k1": "v1"])
+        try disk.write(ledger)
+        ledger.webKit["k1"] = "v2"
+        try disk.write(ledger)
+        let edits = try Data(contentsOf: disk.journal)
+
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: disk.journal.path)
+        let next = ChromiumLedgerDisk(base: file)
+        var after = try #require(next.load())
+        after.webKit["k2"] = "v3"
+        try next.write(after)
+
+        let aside = try #require(try FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)
+            .first { $0.lastPathComponent.contains(".unreadable-") })
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: aside.path)
+        #expect(try Data(contentsOf: aside) == edits)
+        #expect(ChromiumLedgerDisk(base: file).load() == after)
+    }
+
+    /// Edits undone before a clean quit write `base` back to the bytes the
+    /// journal belongs to. If that journal can't be removed the save fails,
+    /// so it is tried again and the old edits never come back.
+    @Test func journalThatCannotBeRemovedFailsTheSave() throws {
+        let dir = try folder()
+        let file = dir.appendingPathComponent("ledger.json")
+        let disk = ChromiumLedgerDisk(base: file)
+        defer {
+            _ = chflags(disk.journal.path, 0)
+            try? FileManager.default.removeItem(at: dir)
+        }
+        let first = ChromiumSwitchCookieLedger(webKit: ["k1": "v1"], chromium: ["k1": "v1"])
+        try disk.write(first)
+        var edited = first
+        edited.webKit["k1"] = "v2"
+        try disk.write(edited)
+
+        #expect(chflags(disk.journal.path, UInt32(UF_IMMUTABLE)) == 0)
+        #expect(throws: CocoaError.self) { try disk.write(first, compact: true) }
+        #expect(chflags(disk.journal.path, 0) == 0)
+
+        try disk.write(first, compact: true)
+        #expect(!FileManager.default.fileExists(atPath: disk.journal.path))
+        #expect(ChromiumLedgerDisk(base: file).load() == first)
+    }
+
     @MainActor @Test func writeFailureKeepsSaveOwedAndDoesNotSkipRetry() async throws {
         let dir = try folder()
         defer {

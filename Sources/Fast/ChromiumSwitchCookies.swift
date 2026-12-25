@@ -101,12 +101,14 @@ final class ChromiumLedgerDisk: @unchecked Sendable {
     var hasActiveJournal: Bool { lock.lock(); defer { lock.unlock() }; return hasJournal }
 
     /// Load `base` plus any matching `.journal` lines and prime the writer's baseline.
+    /// A journal that is there but can't be read is set aside (`Store.contents`),
+    /// or the next save would write over its edits.
     func load() -> ChromiumSwitchCookieLedger? {
         guard let baseData = try? Data(contentsOf: base),
               var ledger = try? JSONDecoder().decode(ChromiumSwitchCookieLedger.self, from: baseData) else { return nil }
         let actualHash = Self.hash(baseData)
         var jBytes = 0, active = false, corrupt = false
-        if let journalData = try? Data(contentsOf: journal), !journalData.isEmpty {
+        if let journalData = Store.contents(of: journal), !journalData.isEmpty {
             let lines = journalData.split(separator: 0x0A), decoder = JSONDecoder()
             if let first = lines.first, let head = try? decoder.decode(Entry.self, from: first), head.base == actualHash {
                 Self.apply(head, to: &ledger)
@@ -167,7 +169,10 @@ final class ChromiumLedgerDisk: @unchecked Sendable {
         written = nil
         try data.write(to: base, options: [.atomic])
         try manager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: base.path)
-        try? manager.removeItem(at: journal)
+        // Not `try?`: a base written back to the bytes it had before still
+        // matches a journal left behind, whose older edits would come back.
+        do { try manager.removeItem(at: journal) }
+        catch CocoaError.fileNoSuchFile {}
         written = snapshot; baseHash = Self.hash(data); baseBytes = data.count
         journalBytes = 0; hasJournal = false
     }
