@@ -138,4 +138,48 @@ struct PeekAskTests {
         #expect(scene.page.asks.isEmpty)
         #expect(scene.browser.peeking === scene.page)
     }
+
+    /// A prompt's or a sign-in's field keeps Escape, which cancels the
+    /// question and leaves the peek.
+    @Test(arguments: [PageAsk.Kind.prompt, .signIn("Files")])
+    func escapeInAQuestionsOwnFieldLeavesThePeekUp(kind: PageAsk.Kind) async throws {
+        let scene = Scene()
+        defer { scene.end() }
+        scene.open()
+        var said: [Bool] = []
+        scene.browser.ask(PageAsk(kind: kind, host: "files.test", message: "Name?"), on: scene.page) { reply, _ in
+            if case .yes = reply { said.append(true) } else { said.append(false) }
+        }
+        #expect(try await scene.shows(1))
+        #expect(try await Loaded.until(5) { scene.window.firstResponder is NSText }, "The field has the keys as the card comes")
+        let escape = scene.key(53, "\u{1b}")
+        if !ContentView(browser: scene.browser).take(escape) { scene.window.firstResponder?.keyDown(with: escape) }
+        #expect(said == [false])
+        #expect(scene.page.asks.isEmpty)
+        #expect(scene.browser.peeking === scene.page)
+    }
+
+    /// One of the row's own tabs, asking since before it was looked at: its
+    /// question comes down over the peek, and waits on the tab again after.
+    @Test(arguments: [true, false])
+    func aRowTabsWaitingQuestionComesUpInItsPeek(close: Bool) async throws {
+        let scene = Scene()
+        defer { scene.end() }
+        let browser = scene.browser, page = scene.page
+        browser.lay([scene.source, page])
+        var said = 0
+        browser.ask(PageAsk(kind: .download, host: "files.test", message: "invoice.pdf"), on: page) { _, _ in said += 1 }
+        #expect(page.asks.first?.parked == true)
+        browser.peekLive(page)
+        #expect(try await scene.shows(1), "The question waits where nobody can see it")
+        if close { browser.closePeek() } else { browser.hidePeek() }
+        #expect(try await scene.shows(0))
+        #expect(page.asks.first?.parked == true, "Behind again: the tab's mark says it is asking")
+        browser.peekLive(page)
+        #expect(try await scene.shows(1))
+        scene.window.makeFirstResponder(page.page)
+        #expect(ContentView(browser: browser).take(scene.key(36, "\r")))
+        #expect(said == 1 && page.asks.isEmpty)
+        #expect(browser.peeking === page)
+    }
 }

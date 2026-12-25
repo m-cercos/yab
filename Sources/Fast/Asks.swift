@@ -424,9 +424,10 @@ extension Browser {
     }
 
     /// Going to another tab leaves its question waiting on it; coming back
-    /// brings it down again.
+    /// brings it down again. So does one of the row's own coming up in a peek
+    /// and going; a page of the peek's own has no tab to wait on.
     func asksFollow(left: Tab?, to front: Tab?) {
-        if let left, !onScreen(left.id), !left.asks.isEmpty, left.asks[0].parked == false {
+        if let left, !onScreen(left.id), !outside.contains(where: { $0 === left }), !left.asks.isEmpty, left.asks[0].parked == false {
             left.asks[0].parked = true
         }
         if let front, !front.asks.isEmpty, front.asks[0].parked {
@@ -1456,6 +1457,12 @@ final class AskView: NSView {
         placed?(covered ? nil : card)
     }
     var showing: Bool { card != nil && !covered && window != nil }
+
+    /// The caret is in a card's own field: a prompt's, or a sign-in's.
+    static func typing(in window: NSWindow?) -> Bool {
+        guard let field = window?.firstResponder as? NSText else { return false }
+        return sequence(first: field as NSView, next: \.superview).contains { $0 is AskView }
+    }
 
     /// For the bench: the card on the screen without its shadow's room, its
     /// window, and what has the keys there.
