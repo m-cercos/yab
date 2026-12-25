@@ -326,7 +326,11 @@ extension ChromiumExtensions {
         do {
             try await applyEnabled(row.id, false)
             try await applyEnabled(row.id, true)
-        } catch { NSLog("Chromium extensions: %@ not reloaded: %@", row.id, String(describing: error)) }
+        } catch {
+            // Off may have gone through and on not: the next pass turns it on.
+            leftUndone = true
+            NSLog("Chromium extensions: %@ not reloaded: %@", row.id, String(describing: error))
+        }
     }
 
     // MARK: store installs
@@ -412,6 +416,8 @@ extension ChromiumExtensions {
                     moved = true
                     NSLog("Chromium extensions: %@ is a store install now, %@ (was unpacked %@)", id, installed, row.version)
                 } catch {
+                    // It may still be off: the next look runs a pass.
+                    lastMatched = nil
                     NSLog("Chromium extensions: %@ stays unpacked this launch: %@", id, String(describing: error))
                 }
             }
